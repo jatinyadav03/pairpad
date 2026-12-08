@@ -140,6 +140,16 @@ instances, so every edit crossed Redis and both instances processed it: p95 went
 only the fallback. On a single laptop everything competes for the same 8 cores, so I
 don't claim a 2× number. You'd need separate machines to measure that.
 
+**What happens when a server instance dies?**
+Its editors' sockets close. They reconnect with backoff, nginx sends them to another
+instance (consistent hashing moves only that instance's documents), which loads the
+document from Postgres. The clients merge state and resend unacknowledged edits. I
+tested it by stopping the instance mid-typing: everything was saved within ~270 ms of typing
+stopping. The first attempt hung for a minute. A stopped container's IP doesn't refuse
+connections, it just never answers, so nginx sat in its 60 s default connect timeout,
+and my client had no handshake timeout at all. Timeouts at every hop are part of the
+design.
+
 **How would you scale to a million documents?**
 Document-affinity routing; rooms unload when idle (already done). Store snapshots in
 object storage instead of Postgres JSON. Shard Postgres by document id. Send state vectors

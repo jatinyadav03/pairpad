@@ -138,8 +138,15 @@ roughly 1,000 people typing flat out at once.
    *other* instances via Redis, not for changes made through the same instance. Fixed;
    the test fails if the fix is removed, and also fails if the client doesn't drop its
    rejected edits (it would resend them forever).
+8. **Failover hung for a minute.** Stopping the instance that held a document while two
+   people typed left them waiting with no acks. A stopped container's address stops
+   answering entirely, so nginx waited its default 60 s connect timeout. Separately, the
+   client had no handshake timeout at all. With a 2 s connect timeout, `max_fails`, and a
+   10 s client handshake timeout, the editors reconnect to the other instance and
+   **everything is saved within ~270 ms of typing stopping**, with clients and Postgres
+   identical (`scripts/failover.ts`, run twice).
 
-## Testing (348 tests)
+## Testing (349 tests)
 
 | Suite | What it proves |
 |---|---|
@@ -147,7 +154,7 @@ roughly 1,000 people typing flat out at once.
 | Server, 17 tests | Auth, rate limiting, origin/session/404 checks before upgrade, forged ops rejected, convergence, presence and cursors, offline edits resent exactly once, compaction, **compaction racing with 320 concurrent writes** (deleting *all* rows instead of the folded ones loses ~310 of them, which the test catches), version restore merging with typing, run results broadcast, view-only enforcement (edits, renames, versions, sharing), **switching to view-only mid-typing**, **an edit whose DB write fails is not acknowledged and arrives via resend** (fails deterministically if the ack is moved before the commit) |
 | Redis, 3 tests | Two instances, three people; joining while someone types; **killing the pub/sub connections**, after which the edits lost meanwhile are recovered by resync (fails 3/3 with resync disabled) |
 | `kill -9`, 1 test | The real server binary is killed with SIGKILL 8 times while two people type: **6,367 keystrokes, identical text on both clients and in Postgres** |
-| Sandbox, 9 tests | Real hostile programs: infinite loop, fork bomb, memory bomb, network access, writing outside /tmp, output flood, concurrency queueing |
+| Sandbox, 10 tests | JavaScript, TypeScript and Python. Real hostile programs: infinite loop, fork bomb, memory bomb, network access, writing outside /tmp, output flood, concurrency queueing |
 
 Also verified by hand in a browser: two scripted collaborators plus 335 random edits
 through the real CodeMirror binding, with **editor and CRDT identical after every edit**;
@@ -174,9 +181,9 @@ npm test           # everything (~1 min; the sandbox tests need Docker)
 
 Code goes in on stdin, so nothing from the host is mounted. Containers share the host
 kernel, so this is weaker than a VM. gVisor or Firecracker would be the next step.
-JavaScript and TypeScript (Node 22's type stripping) use `node:22-bookworm-slim`. Python
-needs `docker pull python:3.13-alpine`; until it's present, Python runs report
-"unavailable" instead of downloading anything.
+JavaScript and TypeScript (Node 22's type stripping) use `node:22-bookworm-slim`; Python
+uses `python:3.13-alpine`. A missing image makes runs report "unavailable" instead of
+downloading anything at request time.
 
 ## Run it locally
 
@@ -193,9 +200,10 @@ npx tsx scripts/bot.ts http://localhost:5173/d/<doc-id>   # a scripted second pe
 Load test: `loadtest/server.sh 1` (or `2` for two instances with Redis), then
 `npx tsx loadtest/run.ts --servers http://127.0.0.1:3101 --docs 100 --users 4 --rate 10`.
 
-Everything in Docker, with two instances behind nginx routing by document (needs the
-`nginx:alpine` image): `docker compose --profile app up --build`, then open
-http://localhost:8090.
+Everything in Docker, with two instances behind nginx routing by document:
+`docker compose --profile app up --build`, then open http://localhost:8090. Then
+`npx tsx scripts/failover.ts` stops the instance holding a document while two people type
+and checks nothing was lost.
 
 ## Deploying for free
 

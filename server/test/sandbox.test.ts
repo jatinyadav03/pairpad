@@ -82,6 +82,37 @@ describe.skipIf(!docker)("Docker sandbox", { timeout: 30_000 }, () => {
     expect(results.map((r) => r.stdout.trim())).toEqual(["0", "1", "2", "3", "4"]);
   });
 
+  it.skipIf(!execFileSync("docker", ["images", "-q", "python:3.13-alpine"]).toString().trim())(
+    "runs Python with the same restrictions",
+    async () => {
+      const r = await runner.run(
+        "python",
+        `import os, socket
+print(sum(i * i for i in range(10)))
+print("uid", os.getuid())
+try:
+    open("/etc/evil", "w")
+    print("WROTE /etc")
+except OSError as e:
+    print("etc:", e.errno)
+open("/tmp/ok", "w").write("x")
+print("tmp ok")
+try:
+    socket.create_connection(("1.1.1.1", 80), timeout=2)
+    print("REACHED")
+except OSError:
+    print("network blocked")`,
+      );
+      expect(r.status).toBe("ok");
+      expect(r.stdout).toBe("285\nuid 65534\netc: 30\ntmp ok\nnetwork blocked\n"); // errno 30 = EROFS
+      const loop = await runner.run("python", "while True: pass");
+      expect(loop.status).toBe("timeout");
+      const err = await runner.run("python", "raise ValueError('boom')");
+      expect(err.status).toBe("error");
+      expect(err.stderr).toContain("ValueError: boom");
+    },
+  );
+
   it("reports a missing runner image instead of downloading it", async () => {
     const r = await new DockerRunner().run("python", "print(1)");
     const hasPython = execFileSync("docker", ["images", "-q", "python:3.13-alpine"]).toString().trim() !== "";

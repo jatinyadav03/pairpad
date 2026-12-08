@@ -54,6 +54,8 @@ export interface SyncOptions {
 }
 
 const OPEN = 1;
+/** Give up on a handshake that doesn't complete (e.g. a proxy waiting on a dead backend). */
+const CONNECT_TIMEOUT_MS = 10_000;
 /** Stay well under the server's per-message limit (DEFAULT_LIMITS.maxOps). */
 const MAX_OPS_PER_MESSAGE = 200;
 
@@ -222,10 +224,17 @@ export class SyncClient {
     this.setStatus(this.doc ? "offline" : "connecting");
     const ws = this.opts.createSocket(this.opts.url);
     this.socket = ws;
-    ws.onopen = () => this.send({ t: "hello", clientId: this.clientId, sig: this.sig });
+    // Without this, a handshake that never completes leaves the client
+    // waiting forever instead of retrying (found in the failover test).
+    const connectTimer = setTimeout(() => ws.close(), CONNECT_TIMEOUT_MS);
+    ws.onopen = () => {
+      clearTimeout(connectTimer);
+      this.send({ t: "hello", clientId: this.clientId, sig: this.sig });
+    };
     ws.onmessage = (ev) => this.onMessage(JSON.parse(String(ev.data)) as ServerMessage);
     ws.onerror = () => {};
     ws.onclose = (ev) => {
+      clearTimeout(connectTimer);
       if (this.socket !== ws) return;
       this.socket = null;
       this.peers.clear();
