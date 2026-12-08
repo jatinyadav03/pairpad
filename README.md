@@ -1,5 +1,10 @@
 # pairpad
 
+**Live demo:** https://pairpad-kpcx.onrender.com — create an account, open a document, and share its URL
+(or open it in a second tab) to edit together. Hosted on Render's free tier, so the first
+load after it has been idle takes 30–60 s while it starts. The Run button is off there: the free
+tier can't run Docker, so see [Running locally](#run-it-locally) to try it.
+
 A real-time collaborative code editor: several people edit the same file at once and
 see each other's cursors. Anyone in the document can run the code in a sandbox, and
 everyone sees the output. It works offline and syncs on reconnect, keeps version
@@ -211,6 +216,9 @@ and checks nothing was lost.
 Render's free tier, with Postgres from Neon's free tier. Redis is optional for one
 instance (Upstash has a free tier). Free hosts have no Docker daemon, so the code runner
 is off there (`RUNNER=off`); it would run on a small VM, or as a separate runner service.
+The [live demo](https://pairpad-kpcx.onrender.com) runs exactly this setup. After the first
+deploy, set `PUBLIC_ORIGIN` to the Render URL; the server rejects WebSocket connections
+from any other origin.
 
 ## Project layout
 
