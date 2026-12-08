@@ -1,0 +1,30 @@
+{
+  "name": "pairpad",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "services": "docker compose up -d postgres redis",
+    "services:down": "docker compose down",
+    "dev:server": "npm run dev -w @pairpad/server",
+    "dev:web": "npm run dev -w @pairpad/web",
+    "build": "npm run build -w @pairpad/web && npm run build -w @pairpad/server",
+    "start": "npm run start -w @pairpad/server",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

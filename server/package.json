@@ -1,0 +1,31 @@
+{
+  "name": "@pairpad/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=../.env src/main.ts",
+    "build": "node build.mjs",
+    "start": "node dist/main.js",
+    "test": "vitest run",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.1.5",
+    "@fastify/rate-limit": "^11.3.0",
+    "@fastify/static": "^11.0.0",
+    "@fastify/websocket": "^11.3.8",
+    "@pairpad/crdt": "*",
+    "@pairpad/protocol": "*",
+    "fastify": "^5.12.8",
+    "ioredis": "^6.1.1",
+    "jose": "^6.3.0",
+    "pg": "^8.23.1",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@pairpad/client": "^0.1.0",
+    "@types/pg": "^8.23.1",
+    "@types/ws": "^8.18.2"
+  }
+}

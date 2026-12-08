@@ -1,0 +1,18 @@
+# Free deployment on Render (one web service). Postgres from Neon's free
+# tier; Redis is optional for a single instance (leave REDIS_URL unset).
+# The Docker code runner can't run on Render (no Docker daemon), so RUNNER=off.
+services:
+  - type: web
+    name: pairpad
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        sync: false # paste the Neon connection string (with ?sslmode=require)
+      - key: JWT_SECRET
+        generateValue: true
+      - key: PUBLIC_ORIGIN
+        sync: false # e.g. https://pairpad.onrender.com
+      - key: RUNNER
+        value: "off"

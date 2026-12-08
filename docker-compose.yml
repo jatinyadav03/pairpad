@@ -1,0 +1,50 @@
+# Local development services, plus the full app (`docker compose up --build`).
+# Ports are offset (55432, 56379) so they don't clash with other projects.
+name: pairpad
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: pairpad
+      POSTGRES_PASSWORD: pairpad
+      POSTGRES_DB: pairpad
+    ports: ["127.0.0.1:55432:5432"]
+    volumes: [pgdata:/var/lib/postgresql]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "pairpad"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8-alpine
+    ports: ["127.0.0.1:56379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  # Two app instances behind one nginx, to demo cross-instance sync.
+  app1: &app
+    build: .
+    profiles: [app]
+    environment:
+      DATABASE_URL: postgres://pairpad:pairpad@postgres:5432/pairpad
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: change-me-in-production-please-32+chars
+      PUBLIC_ORIGIN: http://localhost:8090
+      RUNNER: "off" # the sandbox needs the host Docker daemon; see README
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+  app2: *app
+
+  lb:
+    image: nginx:alpine
+    profiles: [app]
+    ports: ["127.0.0.1:8090:80"]
+    volumes: [./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro]
+    depends_on: [app1, app2]
+
+volumes:
+  pgdata:

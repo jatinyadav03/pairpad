@@ -1,0 +1,23 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env: { POSTGRES_USER: pairpad, POSTGRES_PASSWORD: pairpad, POSTGRES_DB: pairpad }
+        ports: ["55432:5432"]
+        options: --health-cmd "pg_isready -U pairpad" --health-interval 2s --health-retries 30
+      redis:
+        image: redis:8-alpine
+        ports: ["56379:6379"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: docker pull node:22-bookworm-slim # for the sandbox tests
+      - run: npm test
+      - run: npm run build
