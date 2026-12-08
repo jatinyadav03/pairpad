@@ -7,9 +7,10 @@ import { EditorView, keymap } from "@codemirror/view";
 import { SyncClient, type DocMeta, type Peer, type RunResult, type SocketLike, type SyncStatus } from "@pairpad/client";
 import { basicSetup } from "codemirror";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type Me, type Version } from "../api.ts";
+import { api, serverConfig, type Me, type Version } from "../api.ts";
 import { applyRemote, collab, peersChanged, replaceAll } from "../editor/binding.ts";
 import { navigate } from "../router.ts";
+import { runInBrowser } from "../runner/sandbox.ts";
 
 const langExtension = (language: string | undefined) =>
   language === "python" ? python() : javascript({ typescript: language === "typescript" });
@@ -32,6 +33,9 @@ export function EditorPage({ id, me }: { id: string; me: Me }) {
   const [fatal, setFatal] = useState("");
   const [output, setOutput] = useState<RunResult | null>(null);
   const [running, setRunning] = useState<string | null>(null);
+  const [loadingLang, setLoadingLang] = useState(false);
+  // If whoever is running code closes their tab mid-run, no result ever comes; don't spin forever.
+  const runWatchdog = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [tab, setTab] = useState<"output" | "history">("output");
   const [copied, setCopied] = useState(false);
   const [editable, setEditable] = useState(true);
@@ -88,8 +92,11 @@ export function EditorPage({ id, me }: { id: string; me: Me }) {
       onRunStart: (_runId, by) => {
         setRunning(by);
         setTab("output");
+        clearTimeout(runWatchdog.current);
+        runWatchdog.current = setTimeout(() => setRunning(null), 90_000);
       },
       onRunResult: (r) => {
+        clearTimeout(runWatchdog.current);
         setRunning(null);
         setOutput(r);
       },
@@ -117,14 +124,25 @@ export function EditorPage({ id, me }: { id: string; me: Me }) {
     setRunning(me.name);
     setTab("output");
     try {
-      await client.whenSaved(); // the server runs the saved text
-      setOutput(await api<RunResult>("POST", `/api/docs/${id}/run`));
+      if ((await serverConfig()).runner === "browser") {
+        // This server can't run code, so this browser does (in a sandbox) and the server
+        // relays the output to everyone else in the document.
+        const code = viewRef.current?.state.doc.toString() ?? "";
+        const { runId } = await api<{ runId: string }>("POST", `/api/docs/${id}/run/start`);
+        const result = await runInBrowser(meta?.language ?? "javascript", code, () => setLoadingLang(true));
+        setLoadingLang(false);
+        setOutput(await api<RunResult>("POST", `/api/docs/${id}/run/result`, { runId, ...result }));
+      } else {
+        await client.whenSaved(); // the server runs the saved text
+        setOutput(await api<RunResult>("POST", `/api/docs/${id}/run`));
+      }
     } catch (e) {
       setOutput({
         runId: "", by: me.name, language: meta?.language ?? "", status: "error", exitCode: null,
         stdout: "", stderr: (e as Error).message, durationMs: 0, truncated: false,
       });
     } finally {
+      setLoadingLang(false);
       setRunning(null);
     }
   }, [id, me.name, meta?.language]);
@@ -239,7 +257,7 @@ export function EditorPage({ id, me }: { id: string; me: Me }) {
             </button>
           </nav>
           {tab === "output" ? (
-            <OutputPanel output={output} running={running} />
+            <OutputPanel output={output} running={running} loadingLang={loadingLang} />
           ) : (
             <HistoryPanel id={id} editable={editable} />
           )}
@@ -249,7 +267,8 @@ export function EditorPage({ id, me }: { id: string; me: Me }) {
   );
 }
 
-function OutputPanel({ output, running }: { output: RunResult | null; running: string | null }) {
+function OutputPanel({ output, running, loadingLang }: { output: RunResult | null; running: string | null; loadingLang: boolean }) {
+  if (loadingLang) return <div className="output muted">Loading Python in your browser (first run only, a few seconds)…</div>;
   if (running) return <div className="output muted">{running} is running the code…</div>;
   if (!output) return <div className="output muted">Press Run (Ctrl/⌘ + Enter). Everyone here sees the output.</div>;
   return (

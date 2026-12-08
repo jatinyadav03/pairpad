@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { Doc } from "@pairpad/crdt";
-import { canEdit, LANGUAGES, type DocMeta } from "@pairpad/protocol";
+import { canEdit, LANGUAGES, type DocMeta, type RunResult } from "@pairpad/protocol";
 import { requireUser } from "./auth.ts";
 import type { Pool } from "./db.ts";
 import type { Rooms } from "./rooms.ts";
@@ -215,6 +215,68 @@ export function docRoutes(app: FastifyInstance, db: Pool, store: Store, rooms: R
       const runId = Math.random().toString(36).slice(2, 10);
       await rooms.announceDoc(meta.id, { t: "run-start", runId, by: req.user!.name });
       const result = { runId, by: req.user!.name, ...(await runner.run(meta.language, code)) };
+      await rooms.announceDoc(meta.id, { t: "run-result", result });
+      return result;
+    },
+  );
+
+  // ------------------------------------------- runs done in the browser
+
+  // With no Docker on the host, the browser of whoever pressed Run executes the code in its own
+  // sandbox (web/src/runner) and uses these two calls to show the run to everyone else. The
+  // server only relays: it can't verify the output, but the output is labelled with the
+  // runner's name, and a person can only ever misreport their own run.
+  const runLimit = { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } };
+  const browserOnly = async (id: string, reply: import("fastify").FastifyReply) => {
+    if (runner.kind !== "browser") {
+      await reply.code(409).send({ error: "this server runs code itself; use POST /run" });
+      return null;
+    }
+    const meta = await store.meta(id);
+    if (!meta) await reply.code(404).send({ error: "no such document" });
+    return meta;
+  };
+
+  app.post<{ Params: { id: string } }>(
+    "/api/docs/:id/run/start",
+    { ...auth, ...runLimit, schema: { params: idParam } },
+    async (req, reply) => {
+      const meta = await browserOnly(req.params.id, reply);
+      if (!meta) return;
+      const runId = Math.random().toString(36).slice(2, 10);
+      await rooms.announceDoc(meta.id, { t: "run-start", runId, by: req.user!.name });
+      return { runId };
+    },
+  );
+
+  const MAX_OUTPUT = 64 << 10; // same cap as the Docker sandbox
+  app.post<{ Params: { id: string }; Body: Omit<RunResult, "by" | "language"> }>(
+    "/api/docs/:id/run/result",
+    {
+      ...auth,
+      ...runLimit,
+      schema: {
+        params: idParam,
+        body: {
+          type: "object",
+          required: ["runId", "status", "exitCode", "stdout", "stderr", "durationMs", "truncated"],
+          additionalProperties: false,
+          properties: {
+            runId: { type: "string", pattern: "^[a-z0-9]{1,16}$" },
+            status: { type: "string", enum: ["ok", "error", "timeout"] },
+            exitCode: { type: ["integer", "null"] },
+            stdout: { type: "string", maxLength: MAX_OUTPUT },
+            stderr: { type: "string", maxLength: MAX_OUTPUT },
+            durationMs: { type: "integer", minimum: 0, maximum: 600_000 },
+            truncated: { type: "boolean" },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const meta = await browserOnly(req.params.id, reply);
+      if (!meta) return;
+      const result: RunResult = { ...req.body, by: req.user!.name, language: meta.language };
       await rooms.announceDoc(meta.id, { t: "run-result", result });
       return result;
     },

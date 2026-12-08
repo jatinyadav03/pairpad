@@ -1,6 +1,7 @@
 # Free deployment on Render (one web service). Postgres from Neon's free
 # tier; Redis is optional for a single instance (leave REDIS_URL unset).
-# The Docker code runner can't run on Render (no Docker daemon), so RUNNER=off.
+# The Docker code runner can't run on Render (no Docker daemon), so RUNNER=off: code runs in
+# the browser of whoever presses Run, and the server relays the output.
 services:
   - type: web
     name: pairpad

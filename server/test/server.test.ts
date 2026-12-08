@@ -330,6 +330,7 @@ describe("run", () => {
       pool,
       env: { AUTH_RATE_LIMIT: "1000" },
       runner: {
+        kind: "docker",
         async run(language, code) {
           seen.push(code);
           return { language, status: "ok", exitCode: 0, stdout: "42\n", stderr: "", durationMs: 5, truncated: false };
@@ -353,6 +354,58 @@ describe("run", () => {
       expect(bobSaw).toBe(`${alice.name}: 42\n`);
       a.close();
       b.close();
+    } finally {
+      await s.close();
+    }
+  });
+});
+
+describe("browser runs", () => {
+  it("relays a run done in the browser to everyone, and validates it", async () => {
+    const s = await startServer({ pool, env: { AUTH_RATE_LIMIT: "1000" } }); // no Docker: browser mode
+    try {
+      expect((await api(s, null, "GET", "/api/config")).body).toEqual({ runner: "browser" });
+      const alice = await newUser(s);
+      const bob = await newUser(s);
+      const id = await newDoc(s, alice, "python");
+      const events: string[] = [];
+      const b = await connect(s, bob, id, {
+        onRunStart: (_runId, by) => events.push(`start ${by}`),
+        onRunResult: (r) => events.push(`result ${r.by} ${r.language} ${r.status} ${r.stdout}`),
+      });
+      const start = await api(s, alice, "POST", `/api/docs/${id}/run/start`);
+      expect(start.status).toBe(200);
+      const runId = (start.body as { runId: string }).runId;
+      const result = { runId, status: "ok", exitCode: 0, stdout: "42\n", stderr: "", durationMs: 7, truncated: false };
+      const r = await api(s, alice, "POST", `/api/docs/${id}/run/result`, result);
+      // The name and language come from the server, not the request.
+      expect(r.body).toMatchObject({ by: alice.name, language: "python", stdout: "42\n" });
+      await eventually(() => events.length === 2, 2000, "start and result broadcast");
+      expect(events).toEqual([`start ${alice.name}`, `result ${alice.name} python ok 42\n`]);
+
+      const bad = (body: object) => api(s, alice, "POST", `/api/docs/${id}/run/result`, { ...result, ...body });
+      expect((await bad({ stdout: "x".repeat((64 << 10) + 1) })).status).toBe(400);
+      expect((await bad({ status: "unavailable" })).status).toBe(400);
+      // A forged name is dropped; the run is always labelled with the caller's own name.
+      expect((await bad({ by: "someone else" })).body).toMatchObject({ by: alice.name });
+      expect((await api(s, null, "POST", `/api/docs/${id}/run/start`)).status).toBe(401);
+      b.close();
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("refuses browser-run relays when the server runs code itself", async () => {
+    const s = await startServer({
+      pool,
+      env: { AUTH_RATE_LIMIT: "1000" },
+      runner: { kind: "docker", run: async (language) => ({ language, status: "ok", exitCode: 0, stdout: "", stderr: "", durationMs: 0, truncated: false }) },
+    });
+    try {
+      expect((await api(s, null, "GET", "/api/config")).body).toEqual({ runner: "docker" });
+      const alice = await newUser(s);
+      const id = await newDoc(s, alice);
+      expect((await api(s, alice, "POST", `/api/docs/${id}/run/start`)).status).toBe(409);
     } finally {
       await s.close();
     }

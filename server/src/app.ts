@@ -50,6 +50,8 @@ export async function buildApp({ cfg, db, bus, runner, idleMs = 30_000, logger =
     dbRows: store.appendStats.rows,
     dbCommits: store.appendStats.commits,
   }));
+  // Public settings the page needs before it can do anything.
+  app.get("/api/config", async () => ({ runner: runner.kind }));
   authRoutes(app, cfg, db);
   docRoutes(app, db, store, rooms, runner);
   const sockets = wsRoutes(app, cfg, store, rooms, bus);

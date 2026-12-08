@@ -17,6 +17,13 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   return data as T;
 }
 
+/** Where code runs: on the server in Docker, or in the browser of whoever pressed Run. */
+export interface ServerConfig {
+  runner: "docker" | "browser";
+}
+let config: Promise<ServerConfig> | null = null;
+export const serverConfig = () => (config ??= api<ServerConfig>("GET", "/api/config").catch((e) => ((config = null), Promise.reject(e))));
+
 export interface Me {
   id: number;
   name: string;

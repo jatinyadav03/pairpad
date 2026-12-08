@@ -190,6 +190,17 @@ doesn't), an output cap, and a concurrency queue. All of these are tested with r
 hostile code. The honest limit: containers share the kernel; for real multi-tenant
 execution I'd use gVisor or Firecracker microVMs.
 
+**The live demo runs code without Docker. How?** The free host has no Docker daemon, so the
+server says `runner: "browser"` and the person who presses Run executes the code in their own
+browser, then posts the output for the server to broadcast. The danger is a collaborator's
+code running with *your* session, so it runs in an `<iframe sandbox="allow-scripts">` with no
+`allow-same-origin`: an opaque origin, so no cookies and no access to the page. A CSP stops it
+contacting anything but the Python CDN, and it runs in a Web Worker so an infinite loop can't
+freeze the tab; after 5 s the iframe is deleted, which kills the worker. Python is Pyodide
+(CPython compiled to WebAssembly). Trade-off: the server can't verify the output, so it is
+labelled with the runner's name (set by the server, not the request); someone can only
+misreport their own run.
+
 ## 4. The debugging stories (behavioural rounds)
 
 All of these really happened while building it. Tell each one as Situation → Action → Result.

@@ -61,6 +61,7 @@ const DEFAULTS: SandboxOptions = {
 };
 
 export class DockerRunner implements Runner {
+  readonly kind = "docker" as const;
   private opts: SandboxOptions;
   private running = 0;
   private queue: (() => void)[] = [];

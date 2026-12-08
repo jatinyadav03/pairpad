@@ -2,8 +2,9 @@
 
 **Live demo:** https://pairpad-kpcx.onrender.com — create an account, open a document, and share its URL
 (or open it in a second tab) to edit together. Hosted on Render's free tier, so the first
-load after it has been idle takes 30–60 s while it starts. The Run button is off there: the free
-tier can't run Docker, so see [Running locally](#run-it-locally) to try it.
+load after it has been idle takes 30–60 s while it starts. The free tier can't run Docker, so
+there the Run button executes code in your browser's sandbox instead ([how](#in-the-browser-when-the-host-has-no-docker)).
+The first Python run downloads Python (WebAssembly) and takes a few seconds.
 
 A real-time collaborative code editor: several people edit the same file at once and
 see each other's cursors. Anyone in the document can run the code in a sandbox, and
@@ -151,15 +152,20 @@ roughly 1,000 people typing flat out at once.
    **everything is saved within ~270 ms of typing stopping**, with clients and Postgres
    identical (`scripts/failover.ts`, run twice).
 
-## Testing (349 tests)
+## Testing (351 tests)
 
 | Suite | What it proves |
 |---|---|
 | CRDT + diff, 318 tests | 300 seeded fuzz runs: 3–5 replicas, random concurrent edits, random delivery order, duplicates, ops before their dependencies, chunk sizes of 2 to force constant splits; all replicas converge and the editor-change stream reproduces the text exactly. Plus single-writer = plain string, state merge, cursor positions, op validation, and the line diff checked against a brute-force LCS on 300 random inputs (always minimal). **Mutation-tested:** removing the skip rule, the tie-breaker, the early-delete handling or the chunk-split bookkeeping each fails hundreds of tests; a test for "text typed after a character stays attached to it" was added when ordering by client-then-clock survived. |
-| Server, 17 tests | Auth, rate limiting, origin/session/404 checks before upgrade, forged ops rejected, convergence, presence and cursors, offline edits resent exactly once, compaction, **compaction racing with 320 concurrent writes** (deleting *all* rows instead of the folded ones loses ~310 of them, which the test catches), version restore merging with typing, run results broadcast, view-only enforcement (edits, renames, versions, sharing), **switching to view-only mid-typing**, **an edit whose DB write fails is not acknowledged and arrives via resend** (fails deterministically if the ack is moved before the commit) |
+| Server, 19 tests | Auth, rate limiting, origin/session/404 checks before upgrade, forged ops rejected, convergence, presence and cursors, offline edits resent exactly once, compaction, **compaction racing with 320 concurrent writes** (deleting *all* rows instead of the folded ones loses ~310 of them, which the test catches), version restore merging with typing, run results broadcast (server-side and relayed browser runs, with size/status validation and the runner's name set by the server), view-only enforcement (edits, renames, versions, sharing), **switching to view-only mid-typing**, **an edit whose DB write fails is not acknowledged and arrives via resend** (fails deterministically if the ack is moved before the commit) |
 | Redis, 3 tests | Two instances, three people; joining while someone types; **killing the pub/sub connections**, after which the edits lost meanwhile are recovered by resync (fails 3/3 with resync disabled) |
 | `kill -9`, 1 test | The real server binary is killed with SIGKILL 8 times while two people type: **6,367 keystrokes, identical text on both clients and in Postgres** |
 | Sandbox, 10 tests | JavaScript, TypeScript and Python. Real hostile programs: infinite loop, fork bomb, memory bomb, network access, writing outside /tmp, output flood, concurrency queueing |
+
+The browser runner was verified by hand: correct output, errors with line numbers and
+tracebacks, timers, a 5 s kill of `while (true)` without freezing the page, the 64 KB cap,
+`fetch` to the app's API blocked from inside the sandbox, Python reloading after a kill, and
+the output appearing in a second tab.
 
 Also verified by hand in a browser: two scripted collaborators plus 335 random edits
 through the real CodeMirror binding, with **editor and CRDT identical after every edit**;
@@ -190,6 +196,28 @@ JavaScript and TypeScript (Node 22's type stripping) use `node:22-bookworm-slim`
 uses `python:3.13-alpine`. A missing image makes runs report "unavailable" instead of
 downloading anything at request time.
 
+### In the browser, when the host has no Docker
+
+Free hosts have no Docker daemon. There the server reports `{"runner":"browser"}` from
+`/api/config`, and the browser of whoever pressed Run executes the code
+([`web/src/runner`](web/src/runner)). The output is then sent to `POST /run/result`, which
+labels it with the runner's own name and broadcasts it like a server-side run. The program may
+have been written by someone else in the document, so it runs in layers:
+
+| Threat | Defence |
+|---|---|
+| Using the runner's session (read or delete their documents) | `<iframe sandbox="allow-scripts">` without `allow-same-origin`: an opaque origin, so no cookies, storage or access to the page |
+| Sending data anywhere | CSP `connect-src` allows only the CDN that serves Python |
+| Redirecting the page, popups | no `allow-top-navigation` / `allow-popups` |
+| Infinite loop freezing the tab | code runs in a Web Worker; after 5 s the whole iframe is removed |
+| Output flood | same 64 KB cap, then the iframe is removed |
+
+JavaScript runs as an async function (top-level `await` works) and, like Node, finishes when
+no timers are left. TypeScript is type-stripped with Sucrase (loaded only when needed). Python
+is Pyodide (CPython 3.14 compiled to WebAssembly), loaded once per tab; each run gets fresh
+globals, and `input()` raises `EOFError` as on the server. The time limit starts after Python
+has loaded.
+
 ## Run it locally
 
 Requires Node 22+ and Docker.
@@ -214,8 +242,9 @@ and checks nothing was lost.
 
 [`render.yaml`](render.yaml) deploys the single image (frontend + API + WebSockets) to
 Render's free tier, with Postgres from Neon's free tier. Redis is optional for one
-instance (Upstash has a free tier). Free hosts have no Docker daemon, so the code runner
-is off there (`RUNNER=off`); it would run on a small VM, or as a separate runner service.
+instance (Upstash has a free tier). Free hosts have no Docker daemon, so code runs in the
+browser there (`RUNNER=off`, see [above](#in-the-browser-when-the-host-has-no-docker)); the
+Docker runner would need a small VM or a separate runner service.
 The [live demo](https://pairpad-kpcx.onrender.com) runs exactly this setup. After the first
 deploy, set `PUBLIC_ORIGIN` to the Render URL; the server rejects WebSocket connections
 from any other origin.
