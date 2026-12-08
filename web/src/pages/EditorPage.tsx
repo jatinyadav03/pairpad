@@ -120,7 +120,7 @@ export function EditorPage({ id, me }: { id: string; me: Me }) {
 
   const run = useCallback(async () => {
     const client = clientRef.current;
-    if (!client) return;
+    if (!client?.doc) return; // not loaded yet: there's nothing to run
     setRunning(me.name);
     setTab("output");
     try {
@@ -241,7 +241,7 @@ export function EditorPage({ id, me }: { id: string; me: Me }) {
           </select>
         )}
         <button onClick={share}>{copied ? "Link copied" : "Share"}</button>
-        <button className="primary" onClick={run} disabled={!!running} title="Ctrl/⌘ + Enter">
+        <button className="primary" onClick={run} disabled={!!running || !meta} title="Ctrl/⌘ + Enter">
           {running ? "Running…" : "▶ Run"}
         </button>
       </header>
