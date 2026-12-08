@@ -11,9 +11,13 @@ export class Store {
 
   async meta(docId: string): Promise<(DocMeta & { ownerId: number }) | null> {
     if (!UUID.test(docId)) return null;
-    const r = await this.db.query("SELECT id, title, language, owner_id FROM documents WHERE id = $1", [docId]);
+    const r = await this.db.query("SELECT id, title, language, link_access, owner_id FROM documents WHERE id = $1", [
+      docId,
+    ]);
     const row = r.rows[0];
-    return row ? { id: row.id, title: row.title, language: row.language, ownerId: Number(row.owner_id) } : null;
+    return row
+      ? { id: row.id, title: row.title, language: row.language, linkAccess: row.link_access, ownerId: Number(row.owner_id) }
+      : null;
   }
 
   /**

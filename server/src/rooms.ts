@@ -21,7 +21,7 @@ export class Room {
   unsubscribe: () => Promise<void> = async () => {};
   sinceCompact = 0;
   idleTimer: NodeJS.Timeout | undefined;
-  constructor(readonly id: string, public meta: DocMeta) {}
+  constructor(readonly id: string, public meta: DocMeta, readonly ownerId: number) {}
 }
 
 export class NotFoundError extends Error {}
@@ -74,7 +74,8 @@ export class Rooms {
   private async load(docId: string): Promise<Room> {
     const meta = await this.store.meta(docId);
     if (!meta) throw new NotFoundError(docId);
-    const room = new Room(docId, { id: meta.id, title: meta.title, language: meta.language });
+    const { ownerId, ...docMeta } = meta;
+    const room = new Room(docId, docMeta, ownerId);
     const buffered: ServerMessage[] = [];
     let ready = false;
     room.unsubscribe = await this.bus.subscribe(docId, (msg) => {
@@ -131,6 +132,10 @@ export class Rooms {
   async announceDoc(docId: string, msg: ServerMessage) {
     const p = this.rooms.get(docId);
     const room = p ? await p.catch(() => null) : null;
+    // Settings changed through this instance must update this instance's
+    // room too, not only the others (which do it in onRemote). Missing this
+    // let edits through after the owner made a link view-only.
+    if (room && msg.t === "meta") room.meta = msg.meta;
     if (room) this.broadcast(room, msg);
     await this.bus.publish(docId, msg).catch((e) => this.log.warn({ err: e }, "publish failed"));
   }

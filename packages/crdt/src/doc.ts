@@ -83,6 +83,7 @@ function cmp(aClient: number, aClock: number, b: Item): number {
   return aClock - b.clock || aClient - b.client;
 }
 
+import { diffLines } from "./diff.ts";
 import { comparePos, ItemList, type Item, type Pos } from "./list.ts";
 
 export interface DocOptions {
@@ -338,21 +339,20 @@ export class Doc {
   }
 
   /**
-   * Ops that turn the current text into `target`, using a common
-   * prefix/suffix trim. Used to restore an old version as ordinary edits,
-   * so it merges with whatever other people are typing at that moment.
+   * Ops that turn the current text into `target`, using a line diff, so
+   * unchanged lines are left alone. Used to restore an old version as
+   * ordinary edits: it merges with whatever others are typing, and their
+   * cursors in unchanged lines don't move.
    */
   replaceAll(target: string): Op[] {
-    const cur = this.toString();
-    let p = 0;
-    while (p < cur.length && p < target.length && cur[p] === target[p]) p++;
-    let s = 0;
-    while (s < cur.length - p && s < target.length - p && cur[cur.length - 1 - s] === target[target.length - 1 - s]) s++;
     const ops: Op[] = [];
-    const del = this.delete(p, cur.length - p - s);
-    if (del) ops.push(del);
-    const ins = this.insert(p, target.slice(p, target.length - s));
-    if (ins) ops.push(ins);
+    // Apply from the end backwards so earlier offsets stay valid.
+    for (const e of diffLines(this.toString(), target).reverse()) {
+      const del = this.delete(e.from, e.to - e.from);
+      if (del) ops.push(del);
+      const ins = this.insert(e.from, e.insert);
+      if (ins) ops.push(ins);
+    }
     return ops;
   }
 

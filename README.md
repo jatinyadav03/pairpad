@@ -3,7 +3,7 @@
 A real-time collaborative code editor: several people edit the same file at once and
 see each other's cursors. Anyone in the document can run the code in a sandbox, and
 everyone sees the output. It works offline and syncs on reconnect, keeps version
-history, and scales across several server instances.
+history, supports view-only sharing, and scales across several server instances.
 
 * **A CRDT written from scratch** (RGA family) merges concurrent edits with no locks and
   no central ordering. 300 randomized multi-replica fuzz runs plus mutation testing.
@@ -57,6 +57,10 @@ idempotent and commute, so delivery order and duplicates don't matter. Ops that 
 before their dependencies wait in a queue. Details in
 [`packages/crdt/src/doc.ts`](packages/crdt/src/doc.ts).
 
+**Version restore** uses a line diff (Myers' algorithm, as in `git diff`), applied as
+ordinary CRDT edits. Unchanged lines, and the cursors of people working in them, stay put,
+and the restore merges with whatever others type at that moment.
+
 ## Guarantees and how they are achieved
 
 | Guarantee | Mechanism |
@@ -67,6 +71,7 @@ before their dependencies wait in a queue. Details in
 | Users on different instances see each other | Redis channel per document. A joining instance subscribes **before** reading Postgres, so nothing falls in the gap |
 | Redis drops messages during a disconnect | On subscriber reconnect, every open document is re-read from Postgres (the source of truth) |
 | Compaction never loses an update | It deletes exactly the rows it folded into the snapshot, not "everything with id ≤ N" (ids can commit out of order) |
+| View-only links are really view-only | Checked by the server on every edit against the current setting, not just hidden in the UI. A client that was mid-typing when the owner switched drops its rejected edits and resyncs |
 | One client can't corrupt a document | Every op is validated; inserts must carry the connection's own client id; rate limit and message size limits |
 | Cross-site WebSocket hijacking blocked | `Origin` checked before the upgrade; cookie is `HttpOnly` + `SameSite=Lax` |
 | Untrusted code can't hurt the host | See the sandbox table below |
@@ -127,13 +132,19 @@ roughly 1,000 people typing flat out at once.
    two instances, Postgres, Redis and the load generator all compete for CPU, so a clean
    2× needs separate machines. At the highest load (40 keys/s × 400 clients) two
    document-routed instances had p50 1.2 s against 3.8 s for one.
+7. **View-only didn't take effect on the instance that changed it.** A test that keeps
+   typing for 150 ms after the owner switches a link to view-only found those edits being
+   *accepted*. The room's cached settings were only updated for changes arriving from
+   *other* instances via Redis, not for changes made through the same instance. Fixed;
+   the test fails if the fix is removed, and also fails if the client doesn't drop its
+   rejected edits (it would resend them forever).
 
-## Testing (340 tests)
+## Testing (348 tests)
 
 | Suite | What it proves |
 |---|---|
-| CRDT, 312 tests | 300 seeded fuzz runs: 3–5 replicas, random concurrent edits, random delivery order, duplicates, ops before their dependencies, chunk sizes of 2 to force constant splits; all replicas converge and the editor-change stream reproduces the text exactly. Plus single-writer = plain string, state merge, cursor positions, op validation. **Mutation-tested:** removing the skip rule, the tie-breaker, the early-delete handling or the chunk-split bookkeeping each fails hundreds of tests; a test for "text typed after a character stays attached to it" was added when ordering by client-then-clock survived. |
-| Server, 15 tests | Auth, rate limiting, origin/session/404 checks before upgrade, forged ops rejected, convergence, presence and cursors, offline edits resent exactly once, compaction, **compaction racing with 320 concurrent writes** (deleting *all* rows instead of the folded ones loses ~310 of them, which the test catches), version restore merging with typing, run results broadcast, **an edit whose DB write fails is not acknowledged and arrives via resend** (fails deterministically if the ack is moved before the commit) |
+| CRDT + diff, 318 tests | 300 seeded fuzz runs: 3–5 replicas, random concurrent edits, random delivery order, duplicates, ops before their dependencies, chunk sizes of 2 to force constant splits; all replicas converge and the editor-change stream reproduces the text exactly. Plus single-writer = plain string, state merge, cursor positions, op validation, and the line diff checked against a brute-force LCS on 300 random inputs (always minimal). **Mutation-tested:** removing the skip rule, the tie-breaker, the early-delete handling or the chunk-split bookkeeping each fails hundreds of tests; a test for "text typed after a character stays attached to it" was added when ordering by client-then-clock survived. |
+| Server, 17 tests | Auth, rate limiting, origin/session/404 checks before upgrade, forged ops rejected, convergence, presence and cursors, offline edits resent exactly once, compaction, **compaction racing with 320 concurrent writes** (deleting *all* rows instead of the folded ones loses ~310 of them, which the test catches), version restore merging with typing, run results broadcast, view-only enforcement (edits, renames, versions, sharing), **switching to view-only mid-typing**, **an edit whose DB write fails is not acknowledged and arrives via resend** (fails deterministically if the ack is moved before the commit) |
 | Redis, 3 tests | Two instances, three people; joining while someone types; **killing the pub/sub connections**, after which the edits lost meanwhile are recovered by resync (fails 3/3 with resync disabled) |
 | `kill -9`, 1 test | The real server binary is killed with SIGKILL 8 times while two people type: **6,367 keystrokes, identical text on both clients and in Postgres** |
 | Sandbox, 9 tests | Real hostile programs: infinite loop, fork bomb, memory bomb, network access, writing outside /tmp, output flood, concurrency queueing |
@@ -212,11 +223,12 @@ deploy/, render.yaml nginx (document-affinity routing), Render config
 
 * **Tombstones are never collected.** Deleted characters stay as items forever. Production
   CRDTs (Yjs) compact them once every client has seen the delete.
-* **Reconnecting sends the full state.** A state vector (the highest clock seen per
-  client) would let each side send only what the other lacks.
+* **Reconnecting sends the full state.** A state vector would let each side send only
+  what the other lacks. It's harder here than in Yjs: Lamport clocks have gaps per
+  client, so "highest clock seen" doesn't prove nothing is missing. It needs per-client
+  sequence numbers alongside the Lamport clock.
 * **O(√n) not O(log n).** A balanced tree (as in Yjs/diamond-types) would scale to
   multi-megabyte files.
-* **Anyone with the link can edit.** No per-document roles or read-only sharing.
-* **Restoring a version** uses a prefix/suffix diff, so a change in the middle replaces
-  the whole middle. A line diff (Myers) would keep more concurrent cursors in place.
+* **Sharing is link-based** (the owner chooses edit or view for everyone with the link).
+  No per-person roles or invitations.
 * **Sandbox = containers**, not VMs (see above).

@@ -219,6 +219,70 @@ describe("collaborative editing", () => {
   });
 });
 
+describe("view-only links", () => {
+  it("the server enforces view-only: edits, renames, versions and sharing changes are refused", async () => {
+    const alice = await newUser(server);
+    const bob = await newUser(server);
+    const id = await newDoc(server, alice);
+    expect((await api(server, bob, "PATCH", `/api/docs/${id}`, { linkAccess: "view" })).status).toBe(403); // not owner
+    expect((await api(server, alice, "PATCH", `/api/docs/${id}`, { linkAccess: "view" })).body.linkAccess).toBe("view");
+
+    const b = await connect(server, bob, id);
+    expect(b.canEdit).toBe(false);
+    expect((await api(server, bob, "PATCH", `/api/docs/${id}`, { title: "hijacked" })).status).toBe(403);
+    expect((await api(server, bob, "POST", `/api/docs/${id}/versions`, { label: "x" })).status).toBe(403);
+
+    // A modified client that ignores canEdit and sends an edit anyway is cut off.
+    let closed = 0;
+    const ws = new WebSocket(`${server.wsUrl}/ws/docs/${id}`, { headers: { cookie: bob.cookie } });
+    await new Promise((r) => ws.on("open", r));
+    ws.on("close", (code) => (closed = code));
+    ws.send(JSON.stringify({ t: "hello" }));
+    const init = JSON.parse(String(await new Promise((r) => ws.once("message", r))));
+    ws.send(JSON.stringify({ t: "update", ref: 1, ops: [{ t: "i", id: [init.clientId, 999], o: null, s: "x" }] }));
+    await eventually(() => closed !== 0);
+    expect(closed).toBe(4403);
+
+    const a = await connect(server, alice, id); // the owner can still edit
+    expect(a.canEdit).toBe(true);
+    a.insert(0, "owner edit ");
+    await a.whenSaved();
+    await eventually(() => b.doc!.toString() === a.doc!.toString(), 2000, "viewer sees owner's edit");
+    expect(await new Store(pool).loadText(id)).not.toContain("x");
+    a.close();
+    b.close();
+  });
+
+  it("switching to view-only while someone types: their rejected edits are dropped and they resync", async () => {
+    const alice = await newUser(server);
+    const bob = await newUser(server);
+    const id = await newDoc(server, alice);
+    const a = await connect(server, alice, id);
+    let resets = 0;
+    const b = await connect(server, bob, id, { onReset: () => resets++ });
+    let typing = true;
+    const typist = (async () => {
+      const r = rng(21);
+      while (typing) { // ignores canEdit, like a client that hasn't heard about the switch yet
+        randomKeystroke(b, r);
+        await new Promise((res) => setTimeout(res, 2));
+      }
+    })();
+    await new Promise((res) => setTimeout(res, 100));
+    await api(server, alice, "PATCH", `/api/docs/${id}`, { linkAccess: "view" });
+    await new Promise((res) => setTimeout(res, 150)); // keeps typing after the switch
+    typing = false;
+    await typist;
+    await eventually(() => b.saved && b.status === "online", 5000, "bob resynced");
+    await eventually(() => b.doc!.toString() === a.doc!.toString(), 3000, "convergence");
+    expect(await new Store(pool).loadText(id)).toBe(b.doc!.toString());
+    expect(b.canEdit).toBe(false);
+    expect(resets).toBeGreaterThanOrEqual(1); // the rejected edits were dropped, not resent forever
+    a.close();
+    b.close();
+  });
+});
+
 describe("history", () => {
   it("restores an old version as edits that merge with concurrent typing", async () => {
     const u = await newUser(server);

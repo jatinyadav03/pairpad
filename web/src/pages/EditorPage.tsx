@@ -34,9 +34,18 @@ export function EditorPage({ id, me }: { id: string; me: Me }) {
   const [running, setRunning] = useState<string | null>(null);
   const [tab, setTab] = useState<"output" | "history">("output");
   const [copied, setCopied] = useState(false);
+  const [editable, setEditable] = useState(true);
+  const [isOwner, setIsOwner] = useState(false);
 
   useEffect(() => {
     const lang = new Compartment();
+    const readOnly = new Compartment();
+    // Read-only follows the document's sharing setting, which can change live.
+    const syncPermission = () => {
+      setEditable(client.canEdit);
+      setIsOwner(client.isOwner);
+      view?.dispatch({ effects: readOnly.reconfigure(EditorState.readOnly.of(!client.canEdit)) });
+    };
     let view: EditorView | null = null;
     const proto = location.protocol === "https:" ? "wss" : "ws";
     const client = new SyncClient({
@@ -52,6 +61,7 @@ export function EditorPage({ id, me }: { id: string; me: Me }) {
               keymap.of([indentWithTab]),
               oneDark,
               lang.of(langExtension(client.meta?.language)),
+              readOnly.of(EditorState.readOnly.of(!client.canEdit)),
               collab(client),
               EditorView.theme({ "&": { height: "100%" }, ".cm-scroller": { fontFamily: "var(--mono)" } }),
             ],
@@ -59,6 +69,7 @@ export function EditorPage({ id, me }: { id: string; me: Me }) {
         });
         viewRef.current = view;
         window.pairpad = { client, view };
+        syncPermission();
         view.focus();
       },
       onRemoteChanges: (changes) => view && applyRemote(view, changes),
@@ -72,6 +83,7 @@ export function EditorPage({ id, me }: { id: string; me: Me }) {
       onMeta: (m) => {
         setMeta(m);
         view?.dispatch({ effects: lang.reconfigure(langExtension(m.language)) });
+        syncPermission();
       },
       onRunStart: (_runId, by) => {
         setRunning(by);
@@ -137,6 +149,10 @@ export function EditorPage({ id, me }: { id: string; me: Me }) {
     setMeta(await api<DocMeta>("PATCH", `/api/docs/${id}`, { language }));
   }
 
+  async function setLinkAccess(linkAccess: string) {
+    setMeta(await api<DocMeta>("PATCH", `/api/docs/${id}`, { linkAccess }));
+  }
+
   async function share() {
     await navigator.clipboard.writeText(location.href).catch(() => {});
     setCopied(true);
@@ -171,14 +187,20 @@ export function EditorPage({ id, me }: { id: string; me: Me }) {
             onBlur={(e) => rename(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
             aria-label="Document title"
+            disabled={!editable}
           />
         )}
         {meta && (
-          <select value={meta.language} onChange={(e) => setLanguage(e.target.value)} aria-label="Language">
+          <select value={meta.language} onChange={(e) => setLanguage(e.target.value)} aria-label="Language" disabled={!editable}>
             <option value="javascript">JavaScript</option>
             <option value="typescript">TypeScript</option>
             <option value="python">Python</option>
           </select>
+        )}
+        {!editable && (
+          <span className="badge" data-testid="view-only" title="The owner made this link view-only">
+            View only
+          </span>
         )}
         <span className={`status ${status}`} data-testid="status">
           {status === "online" ? (saved ? "Saved" : "Saving…") : status === "connecting" ? "Connecting…" : "Offline — edits kept, will sync"}
@@ -194,6 +216,12 @@ export function EditorPage({ id, me }: { id: string; me: Me }) {
             {me.name[0]!.toUpperCase()}
           </span>
         </div>
+        {isOwner && meta && (
+          <select value={meta.linkAccess} onChange={(e) => setLinkAccess(e.target.value)} aria-label="Link access">
+            <option value="edit">Link can edit</option>
+            <option value="view">Link can view</option>
+          </select>
+        )}
         <button onClick={share}>{copied ? "Link copied" : "Share"}</button>
         <button className="primary" onClick={run} disabled={!!running} title="Ctrl/⌘ + Enter">
           {running ? "Running…" : "▶ Run"}
@@ -210,7 +238,11 @@ export function EditorPage({ id, me }: { id: string; me: Me }) {
               History
             </button>
           </nav>
-          {tab === "output" ? <OutputPanel output={output} running={running} /> : <HistoryPanel id={id} />}
+          {tab === "output" ? (
+            <OutputPanel output={output} running={running} />
+          ) : (
+            <HistoryPanel id={id} editable={editable} />
+          )}
         </aside>
       </div>
     </div>
@@ -234,7 +266,7 @@ function OutputPanel({ output, running }: { output: RunResult | null; running: s
   );
 }
 
-function HistoryPanel({ id }: { id: string }) {
+function HistoryPanel({ id, editable }: { id: string; editable: boolean }) {
   const [versions, setVersions] = useState<Version[] | null>(null);
   const [preview, setPreview] = useState<{ id: string; label: string; content: string } | null>(null);
   const [label, setLabel] = useState("");
@@ -256,15 +288,23 @@ function HistoryPanel({ id }: { id: string }) {
   return (
     <div className="history">
       <div className="row">
-        <input placeholder="Version name (optional)" value={label} onChange={(e) => setLabel(e.target.value)} maxLength={120} />
-        <button onClick={save}>Save version</button>
+        <input
+          placeholder="Version name (optional)"
+          value={label}
+          onChange={(e) => setLabel(e.target.value)}
+          maxLength={120}
+          disabled={!editable}
+        />
+        <button onClick={save} disabled={!editable}>
+          Save version
+        </button>
       </div>
       {preview && (
         <div className="preview">
           <div className="row">
             <strong>{preview.label}</strong>
             <span className="spacer" />
-            <button className="primary" onClick={() => restore(preview)}>
+            <button className="primary" onClick={() => restore(preview)} disabled={!editable}>
               Restore
             </button>
             <button onClick={() => setPreview(null)}>Close</button>

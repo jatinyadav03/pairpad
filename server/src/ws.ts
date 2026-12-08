@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
 import { validateOps } from "@pairpad/crdt";
-import { Close, type ClientMessage, type Peer, type ServerMessage } from "@pairpad/protocol";
+import { canEdit, Close, type ClientMessage, type Peer, type ServerMessage } from "@pairpad/protocol";
 import { checkClientSig, clientSig } from "./auth.ts";
 import type { Bus } from "./bus.ts";
 import type { Config } from "./config.ts";
@@ -138,12 +138,17 @@ export function wsRoutes(app: FastifyInstance, cfg: Config, store: Store, rooms:
             state: room.doc.encodeState(),
             peers,
             meta: room.meta,
+            isOwner: user.id === room.ownerId,
           });
           await bus.setPresence(docId, peer());
           await rooms.announce(room, { t: "presence", peer: peer() }, conn);
           return;
         }
         if (msg.t === "update") {
+          // Checked on every message against the CURRENT settings (the owner
+          // can switch the link to view-only at any moment). The client
+          // resyncs on reconnect and drops the rejected edits.
+          if (!canEdit(room.meta, user.id === room.ownerId)) return fail(Close.Forbidden, "view only");
           const err = validateOps(msg.ops, conn.clientId);
           if (err || !Number.isSafeInteger(msg.ref)) return fail(Close.BadMessage, err ?? "bad ref");
           await rooms.submit(room, msg.ops, conn);

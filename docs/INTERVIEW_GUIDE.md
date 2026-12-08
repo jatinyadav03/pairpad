@@ -79,6 +79,14 @@ deleted, the tombstone still has a position.
 
 ### Server, durability and scaling
 
+**How does restoring an old version work?**
+Myers' diff (what `git diff` uses) on lines finds the minimal set of changed lines, and
+those changes are applied as normal CRDT edits. Unchanged lines keep their character
+ids, so other people's cursors in them don't move, and the restore merges with
+concurrent typing. Myers explores edit scripts with 0, 1, 2… changes and keeps the
+furthest-reaching point per diagonal: O((N+M)·D), fast when versions are similar. My test
+checks it against a brute-force LCS on 300 random inputs.
+
 **What does "acknowledged" mean and why does the ordering matter?**
 The server acks an edit only after Postgres commits it. The client keeps every
 unacknowledged batch and resends after reconnecting. If the server dies before the commit,
@@ -139,6 +147,15 @@ on reconnect instead of full states. Garbage-collect tombstones.
 
 ### Security
 
+**How do view-only links work, and why check on the server?**
+The UI makes the editor read-only, but anyone can modify their client, so the server
+checks permission on every edit message against the document's *current* setting and
+closes violators. The hard part is the switch happening mid-typing: edits already in
+flight get rejected. The client then sees on reconnect that it's view-only with
+unconfirmed edits, so it drops them and takes the server's state; otherwise it would
+resend them forever. Writing that test found a real bug: the instance that handled the
+setting change didn't update its own cached copy, so it kept accepting edits.
+
 **What stops someone on evil.com opening a WebSocket with my session?**
 Browsers send cookies on WebSocket upgrades from any site, and the same-origin policy
 doesn't apply to WebSockets (cross-site WebSocket hijacking). The server checks the
@@ -181,7 +198,11 @@ All of these really happened while building it. Tell each one as Situation → A
 4. **"My CRDT was 100× too slow."** Benchmarks showed 257 µs per keystroke at 100k
    characters (O(n) array ops). A chunked list made it 2.2 µs; a second profile found a
    quadratic `queue.shift()`.
-5. **"All 311 tests passed on the first run, which made me suspicious."** Mutation testing:
+5. **"View-only wasn't view-only."** I wrote a test where someone keeps typing for 150 ms
+   after the owner locks the document. Their edits were accepted: the server instance that
+   handled the change never updated its own cached settings. One-line fix, and the test
+   proves both halves (server rejects, client drops and resyncs).
+6. **"All 311 tests passed on the first run, which made me suspicious."** Mutation testing:
    I broke the algorithm 7 ways. Two survived. One was harmless (I proved why and
    documented it). The other revealed a missing test for intent preservation, which I added.
 
@@ -199,4 +220,5 @@ All of these really happened while building it. Tell each one as Situation → A
   (257 → 2.2 µs) with a chunked index.
 * Ran untrusted user code in a **hardened Docker sandbox** (no network, read-only, memory,
   CPU, PID, time and output limits, non-root, dropped capabilities), each limit tested
-  with real attack programs.
+  with real attack programs. Added **server-enforced view-only sharing** and **Myers line
+  diff** for conflict-free version restore.

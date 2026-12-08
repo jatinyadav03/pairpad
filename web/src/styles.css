@@ -71,3 +71,4 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .pp-caret { position: relative; border-left: 2px solid; margin-left: -1px; margin-right: -1px; pointer-events: none; }
 .pp-caret-label { position: absolute; top: -1.35em; left: -2px; font: 600 10px/1.4 system-ui, sans-serif; color: white; padding: 0 4px; border-radius: 3px 3px 3px 0; white-space: nowrap; opacity: 0.9; z-index: 5; }
 @media (max-width: 800px) { .workspace { grid-template-columns: 1fr; grid-template-rows: 1fr 40%; } .panel { border-left: none; border-top: 1px solid var(--line); } }
+.badge { font-size: 11px; font-weight: 600; color: #ffc53d; border: 1px solid #ffc53d66; border-radius: 4px; padding: 1px 6px; white-space: nowrap; }

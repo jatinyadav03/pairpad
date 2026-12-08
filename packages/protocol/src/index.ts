@@ -20,11 +20,18 @@ export interface Peer {
   cursor: Cursor | null;
 }
 
+export type LinkAccess = "edit" | "view";
+
 export interface DocMeta {
   id: string;
   title: string;
   language: string;
+  /** What people other than the owner may do. */
+  linkAccess: LinkAccess;
 }
+
+/** The one authorization rule, shared by server and client. */
+export const canEdit = (meta: DocMeta, isOwner: boolean) => isOwner || meta.linkAccess === "edit";
 
 export interface RunResult {
   runId: string;
@@ -59,6 +66,7 @@ export type ServerMessage =
       state: Op[];
       peers: Peer[];
       meta: DocMeta;
+      isOwner: boolean;
     }
   | { t: "ack"; ref: number }
   | { t: "update"; ops: Op[] }
@@ -75,6 +83,8 @@ export const Close = {
   Unauthorized: 4401,
   NotFound: 4404,
   RateLimited: 4429,
+  /** Edit sent without edit permission (e.g. the owner just made the link view-only). */
+  Forbidden: 4403,
   SlowConsumer: 4408,
   ServerShutdown: 4503,
 } as const;

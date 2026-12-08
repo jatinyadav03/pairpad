@@ -9,6 +9,7 @@
 // a no-op, which is why the CRDT's idempotence matters.
 import { Doc, type Change, type Id, type Op } from "@pairpad/crdt";
 import {
+  canEdit as canEditMeta,
   FATAL_CLOSE_CODES,
   type ClientMessage,
   type Cursor,
@@ -75,6 +76,7 @@ export class SyncClient {
   status: Status = "connecting";
   meta: DocMeta | null = null;
   connId = "";
+  isOwner = false;
   readonly peers = new Map<string, Peer>();
   /** Batches sent but not yet confirmed durable, by ref, in send order. */
   private unacked = new Map<number, Op[]>();
@@ -95,6 +97,11 @@ export class SyncClient {
   constructor(private opts: SyncOptions) {
     this.batchMs = opts.batchMs ?? 20;
     this.connect();
+  }
+
+  /** Whether this user may edit right now (the owner can change it at any time). */
+  get canEdit(): boolean {
+    return !!this.meta && canEditMeta(this.meta, this.isOwner);
   }
 
   /** True when every local edit is stored on the server. */
@@ -244,12 +251,22 @@ export class SyncClient {
         this.attempts = 0;
         this.connId = m.conn;
         this.meta = m.meta;
+        this.isOwner = m.isOwner;
         this.opts.onMeta?.(m.meta);
         if (!this.doc) {
           this.clientId = m.clientId;
           this.sig = m.sig;
           this.doc = Doc.fromState(m.clientId, m.state);
           this.opts.onReady?.(this.doc);
+        } else if (m.clientId === this.clientId && !canEditMeta(m.meta, m.isOwner) && !this.saved) {
+          // We were made view-only with edits the server never accepted
+          // (it closed us with Forbidden). Resending would be rejected again
+          // forever: drop them and take the server's state.
+          this.sig = m.sig;
+          this.unacked.clear();
+          this.outbox = [];
+          this.doc = Doc.fromState(m.clientId, m.state);
+          this.opts.onReset?.(this.doc);
         } else if (m.clientId === this.clientId) {
           // Reconnected: merge whatever we missed, then resend what the
           // server hasn't confirmed (in order, with the same refs).

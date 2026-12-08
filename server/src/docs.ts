@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { Doc } from "@pairpad/crdt";
-import { LANGUAGES, type DocMeta } from "@pairpad/protocol";
+import { canEdit, LANGUAGES, type DocMeta } from "@pairpad/protocol";
 import { requireUser } from "./auth.ts";
 import type { Pool } from "./db.ts";
 import type { Rooms } from "./rooms.ts";
@@ -51,7 +51,7 @@ export function docRoutes(app: FastifyInstance, db: Pool, store: Store, rooms: R
         await c.query("INSERT INTO doc_snapshots (doc_id, state) VALUES ($1, $2)", [id, JSON.stringify(d.encodeState())]);
         await c.query("INSERT INTO doc_members (doc_id, user_id) VALUES ($1, $2)", [id, req.user!.id]);
         await c.query("COMMIT");
-        return reply.code(201).send({ id, title, language } satisfies DocMeta);
+        return reply.code(201).send({ id, title, language, linkAccess: "edit" } satisfies DocMeta);
       } catch (e) {
         await c.query("ROLLBACK");
         throw e;
@@ -74,10 +74,12 @@ export function docRoutes(app: FastifyInstance, db: Pool, store: Store, rooms: R
   app.get<{ Params: { id: string } }>("/api/docs/:id", { ...auth, schema: { params: idParam } }, async (req, reply) => {
     const m = await store.meta(req.params.id);
     if (!m) return reply.code(404).send({ error: "no such document" });
-    return { id: m.id, title: m.title, language: m.language, isOwner: m.ownerId === req.user!.id };
+    return {
+      id: m.id, title: m.title, language: m.language, linkAccess: m.linkAccess, isOwner: m.ownerId === req.user!.id,
+    };
   });
 
-  app.patch<{ Params: { id: string }; Body: { title?: string; language?: string } }>(
+  app.patch<{ Params: { id: string }; Body: { title?: string; language?: string; linkAccess?: "edit" | "view" } }>(
     "/api/docs/:id",
     {
       ...auth,
@@ -86,18 +88,28 @@ export function docRoutes(app: FastifyInstance, db: Pool, store: Store, rooms: R
         body: {
           type: "object",
           additionalProperties: false,
-          properties: { title: { type: "string", minLength: 1, maxLength: 120 }, language: langSchema },
+          properties: {
+            title: { type: "string", minLength: 1, maxLength: 120 },
+            language: langSchema,
+            linkAccess: { type: "string", enum: ["edit", "view"] },
+          },
         },
       },
     },
     async (req, reply) => {
+      const m = await store.meta(req.params.id);
+      if (!m) return reply.code(404).send({ error: "no such document" });
+      const isOwner = m.ownerId === req.user!.id;
+      if (!canEdit(m, isOwner)) return reply.code(403).send({ error: "this document is view-only for you" });
+      if (req.body.linkAccess && !isOwner) return reply.code(403).send({ error: "only the owner can change sharing" });
       const r = await db.query(
-        `UPDATE documents SET title = COALESCE($2, title), language = COALESCE($3, language), updated_at = now()
-          WHERE id = $1 RETURNING id, title, language`,
-        [req.params.id, req.body.title ?? null, req.body.language ?? null],
+        `UPDATE documents SET title = COALESCE($2, title), language = COALESCE($3, language),
+                link_access = COALESCE($4, link_access), updated_at = now()
+          WHERE id = $1 RETURNING id, title, language, link_access`,
+        [req.params.id, req.body.title ?? null, req.body.language ?? null, req.body.linkAccess ?? null],
       );
-      if (!r.rows[0]) return reply.code(404).send({ error: "no such document" });
-      const meta = r.rows[0] as DocMeta;
+      const row = r.rows[0];
+      const meta: DocMeta = { id: row.id, title: row.title, language: row.language, linkAccess: row.link_access };
       await rooms.announceDoc(meta.id, { t: "meta", meta });
       return meta;
     },
@@ -131,7 +143,9 @@ export function docRoutes(app: FastifyInstance, db: Pool, store: Store, rooms: R
       },
     },
     async (req, reply) => {
-      if (!(await store.meta(req.params.id))) return reply.code(404).send({ error: "no such document" });
+      const m = await store.meta(req.params.id);
+      if (!m) return reply.code(404).send({ error: "no such document" });
+      if (!canEdit(m, m.ownerId === req.user!.id)) return reply.code(403).send({ error: "view only" });
       const content = await store.loadText(req.params.id);
       const label = req.body?.label?.trim() || `Saved by ${req.user!.name}`;
       const r = await db.query(
@@ -169,6 +183,8 @@ export function docRoutes(app: FastifyInstance, db: Pool, store: Store, rooms: R
         req.params.id,
       ]);
       if (!v.rows[0]) return reply.code(404).send({ error: "no such version" });
+      const m = await store.meta(req.params.id);
+      if (!m || !canEdit(m, m.ownerId === req.user!.id)) return reply.code(403).send({ error: "view only" });
       const room = await rooms.open(req.params.id);
       try {
         await db.query("INSERT INTO doc_versions (doc_id, label, content, created_by) VALUES ($1, $2, $3, $4)", [
